@@ -6,3 +6,7 @@ firmware/StickyMeetings/config.h
 
 /sticky-meetings.zip
 /firmware/sticky-meetings.conf
+
+/.tools/
+/.install.lock
+/sticky-meetings.conf

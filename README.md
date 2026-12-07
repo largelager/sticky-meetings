@@ -6,6 +6,24 @@ Provide a named owner during the meeting, for example, “Maya will send the bud
 
 ## Set up Unraid
 
+### Install with one command
+
+Extract the project onto Unraid, open the Unraid terminal in that folder, and run:
+
+```sh
+bash install-unraid.sh
+```
+
+The installer requires a running Docker service and the Unraid Nvidia-Driver plugin. It checks for both before installing, adds a local Docker Compose binary if needed, creates credentials, starts the containers, downloads the two models, and verifies the dashboard and GPU. The first run needs internet access for Docker images and model downloads.
+
+The installer binds to the LAN IPv4 address on port `8765` and stores files under `/mnt/user/appdata/sticky-meetings`. Use `--lan-ip`, `--port`, or `--install-dir` to choose a different installation location or listener. The default HTTP connection is for a trusted LAN. Rerunning preserves the installed `.env`, recordings, and credentials.
+
+Open the printed dashboard URL and sign in as `meetings`. Find the generated password under `DASHBOARD_PASSWORD` in the installation's `.env`. The installer also creates a `sticky-meetings.conf` with the correct URL and upload token. Enter your Wi-Fi details and copy it to the root of the Sticky's microSD card.
+
+To manage the stack later, open the installation directory in the Unraid terminal and run `bash compose-unraid.sh ps`, `bash compose-unraid.sh logs`, or `bash compose-unraid.sh stop`. To change the existing bind address, port, or models, edit the installed `.env` and rerun the installer. Update the Sticky's configuration if the URL or upload token changes.
+
+### Manual setup
+
 1. Enable Docker and install the **Nvidia-Driver** plugin from Unraid Apps. Confirm the GPU appears in the plugin settings and in `nvidia-smi` on the host. Install Docker Compose if your Unraid setup does not already provide it. [Unraid NVIDIA setup](https://docs.unraid.net/guides/frigate-on-unraid/)
 2. Copy this project to Unraid and open a terminal in the project directory.
 3. Make an environment file and generate two different secrets. Put the first in `UPLOAD_TOKEN` and the second in `DASHBOARD_PASSWORD`.
