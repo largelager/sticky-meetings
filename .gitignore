@@ -5,5 +5,4 @@ __pycache__/
 firmware/StickyMeetings/config.h
 
 /sticky-meetings.zip
-/firmware/sticky-meetings-merged.bin
 /firmware/sticky-meetings.conf
