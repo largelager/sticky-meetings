@@ -61,6 +61,18 @@ Use the [web flash guide](firmware/WEB-FLASH.md) if you have the merged firmware
 
 The e-paper display shows recording, saved, and uploaded states. At the start, wait for the high tone after the screen refresh before speaking. Keep the Sticky powered during recording, with USB power for long sessions. Each recording is capped at four hours and uses about 115 MB per hour. The recorder retries queued audio roughly every 15 seconds while idle. Wait for an active upload to finish before starting another recording. Power loss or a storage error during capture can leave a `.part` file on the card. Completed WAV files stay on the card until Unraid acknowledges receipt. If a pending WAV repeatedly fails, check the HTTP status on the serial monitor and keep a copy before moving it out of the queue.
 
+### Review recordings and tasks on the Sticky
+
+From the home screen:
+
+- Press **Up** to browse recordings on Unraid, newest first. Each shows its upload time and processing status. Press **AI / OK** for the selected recording's summary, tasks, status refresh, or deletion.
+- Press **Down** to browse recordings still on the microSD card, including incomplete files. This view works without Wi-Fi.
+- Hold **Down** to browse tasks from all processed meetings. Press **AI / OK** to complete or reopen the selected task. Unraid saves that state and shows it on the web dashboard.
+
+Use **Up / Down** to navigate recordings, summary pages, and tasks. Hold **AI / OK** to go back. Deletion asks for a second press before removing the recording. Deleting an Unraid recording removes its audio, transcript, notes, and task states. A meeting being processed can be deleted after processing finishes. Deleting a card recording removes that local file. Automatic uploads resume when you return home.
+
+Existing installations need **both** the new Unraid server and the new firmware. Extract the updated project and rerun `bash install-unraid.sh` with your existing install directory. If you installed manually, update the source in your existing project directory and run `docker compose up -d --build` there. Then flash the new merged binary and reuse your existing card and config. Saved meetings start with their tasks open until marked complete.
+
 ## Test without the Sticky
 
 Upload a 16 kHz single-channel 16-bit PCM WAV using the same API as the device. Set `MEETINGS_URL` to your server URL and export the upload token in your shell.

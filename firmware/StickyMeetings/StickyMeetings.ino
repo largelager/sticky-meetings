@@ -11,6 +11,8 @@
 #include <esp_system.h>
 #include <time.h>
 
+#include "MeetingBrowser.h"
+
 #if __has_include("config.h")
 #include "config.h"
 #else
@@ -18,6 +20,8 @@
 #endif
 
 constexpr int BUTTON = 4;
+constexpr int BUTTON_UP = 5;
+constexpr int BUTTON_DOWN = 6;
 constexpr int BUZZER = 48;
 constexpr int MIC_ENABLE = 38;
 constexpr uint32_t SAMPLE_RATE = 16000;
@@ -38,6 +42,36 @@ bool cardReady = false;
 bool displayReady = false;
 bool networkConfigured = false;
 String wifiSsid, wifiPassword, serverUrl, uploadToken, tlsRootCa, ntpHost;
+
+int libraryRequest(const char *method, const String &path, String &response);
+String cardRecording(int &index, int &count);
+bool removeCardRecording(const String &name);
+MeetingBrowser browser(display, libraryRequest, cardRecording, removeCardRecording);
+
+struct Button {
+  const int pin;
+  int last = HIGH, stable = HIGH;
+  uint32_t changed = 0, pressed = 0;
+
+  // Emit once on release, so holding OK cannot also confirm an action.
+  int poll() {
+    const uint32_t now = millis();
+    const int current = digitalRead(pin);
+    if (current != last) {
+      last = current;
+      changed = now;
+    }
+    if (now - changed < 35 || current == stable) return 0;
+    stable = current;
+    if (stable == LOW) {
+      pressed = now;
+      return 0;
+    }
+    return now - pressed >= 800 ? 2 : 1;
+  }
+};
+
+Button okButton{BUTTON}, upButton{BUTTON_UP}, downButton{BUTTON_DOWN};
 
 // ESP32-S3 is little-endian. This layout is the standard 44-byte PCM header.
 struct WavHeader {
@@ -85,6 +119,11 @@ void showStatus(const char *title, const char *detail, bool isRecording = false)
   display.drawString(title, 68, 175);
   display.setTextSize(3);
   display.drawString(detail, 68, 278);
+  if (!isRecording) {
+    display.setTextSize(2);
+    display.drawString("Up: Unraid recordings    Down: On microSD", 68, 348);
+    display.drawString("Hold Down: All tasks", 68, 375);
+  }
   display.update();
 }
 
@@ -235,17 +274,67 @@ void stopRecording() {
   }
 }
 
-bool buttonPressed() {
-  static int last = HIGH, stable = HIGH;
-  static uint32_t changed = 0;
-  const int reading = digitalRead(BUTTON);
-  if (reading != last) {
-    last = reading;
-    changed = millis();
+bool isRecordingFile(const String &leaf, bool incomplete) {
+  const bool wav = leaf.length() == 36 && leaf.endsWith(".wav");
+  const bool partial = incomplete && leaf.length() == 37 && leaf.endsWith(".part");
+  if (!wav && !partial) return false;
+  for (unsigned int i = 0; i < 32; ++i) {
+    const char value = leaf[i];
+    if ((value < '0' || value > '9') && (value < 'a' || value > 'f')) return false;
   }
-  if (millis() - changed < 35 || reading == stable) return false;
-  stable = reading;
-  return stable == LOW;
+  return true;
+}
+
+String cardRecording(int &index, int &count) {
+  count = 0;
+  if (!cardReady) return "";
+  File directory = SD.open(QUEUE);
+  if (!directory) return "";
+  String selected, last;
+  for (File entry = directory.openNextFile(); entry; entry = directory.openNextFile()) {
+    const String name = entry.name();
+    const String leaf = name.substring(name.lastIndexOf('/') + 1);
+    if (entry.isDirectory() || !isRecordingFile(leaf, true)) continue;
+    if (count == index) selected = leaf;
+    last = leaf;
+    ++count;
+  }
+  if (selected.isEmpty() && count) {
+    index = count - 1;
+    selected = last;
+  }
+  return selected;
+}
+
+bool removeCardRecording(const String &name) {
+  return cardReady && isRecordingFile(name, true) && SD.remove(String(QUEUE) + "/" + name);
+}
+
+int libraryRequest(const char *method, const String &path, String &response) {
+  if (WiFi.status() != WL_CONNECTED) return -1;
+  response = "";
+  WiFiClient plain;
+  WiFiClientSecure secure;
+  WiFiClient *client = &plain;
+  if (serverUrl.startsWith("https://")) {
+    if (time(nullptr) < 1700000000) return -1;
+    secure.setCACert(tlsRootCa.c_str());
+    secure.setHandshakeTimeout(8);
+    client = &secure;
+  }
+  HTTPClient http;
+  if (!http.begin(*client, serverUrl + path)) return -1;
+  http.setConnectTimeout(3500);
+  http.setTimeout(5000);
+  http.addHeader("Authorization", String("Bearer ") + uploadToken);
+  int status = http.sendRequest(method);
+  if (status == 200) {
+    const int size = http.getSize();
+    if (size < 0 || size > 2048) status = -1;
+    else response = http.getString();
+  }
+  http.end();
+  return status;
 }
 
 String queuedRecording() {
@@ -255,7 +344,7 @@ String queuedRecording() {
   for (File entry = directory.openNextFile(); entry; entry = directory.openNextFile()) {
     const String name = entry.name();
     const String leaf = name.substring(name.lastIndexOf('/') + 1);
-    if (!entry.isDirectory() && leaf.length() == 36 && leaf.endsWith(".wav")) {
+    if (!entry.isDirectory() && isRecordingFile(leaf, false)) {
       selected = leaf.substring(0, 32);
       break;
     }
@@ -297,11 +386,12 @@ void uploadNext() {
   }
   audio.close();
   Serial1.printf("Upload %s returned %d\n", id.c_str(), status);
-  if (status == 200 || status == 201) {
+  if (status == 200 || status == 201 || status == 410) {
     if (!SD.remove(path)) errorSignal("Upload accepted, but local file could not be removed.");
     else {
       tone(BUZZER, 2000, 100);
-      showStatus("Uploaded", "Press AI / OK to record again.");
+      if (status == 410) showStatus("Deleted", "Cleared the local copy.");
+      else showStatus("Uploaded", "Press AI / OK to record again.");
     }
   }
 }
@@ -316,6 +406,8 @@ void setup() {
   pinMode(MIC_ENABLE, OUTPUT);
   digitalWrite(MIC_ENABLE, LOW);
   pinMode(BUTTON, INPUT_PULLUP);
+  pinMode(BUTTON_UP, INPUT_PULLUP);
+  pinMode(BUTTON_DOWN, INPUT_PULLUP);
   pinMode(11, INPUT_PULLUP);
   pinMode(10, OUTPUT);
   Serial1.begin(115200, SERIAL_8N1, 44, 43);
@@ -329,9 +421,30 @@ void setup() {
 }
 
 void loop() {
-  if (buttonPressed()) {
+  const int ok = okButton.poll();
+  const int up = upButton.poll();
+  const int down = downButton.poll();
+  if (browser.active()) {
+    if (ok == 2) {
+      browser.back();
+      if (!browser.active()) showStatus("Ready", "Press AI / OK to record.");
+    } else if (ok == 1) {
+      browser.select();
+    } else if (up) {
+      browser.move(-1);
+    } else if (down) {
+      browser.move(1);
+    }
+    delay(5);
+    return;
+  }
+  if (ok == 1) {
     if (recording) stopRecording();
     else startRecording();
+  } else if (displayReady && !recording && (up || down)) {
+    if (!up && down == 2) browser.openTasks();
+    else browser.open(!up);
+    return;
   }
 
   if (recording) {
