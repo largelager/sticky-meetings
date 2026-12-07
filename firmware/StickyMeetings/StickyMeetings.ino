@@ -3,8 +3,11 @@
 #include <HTTPClient.h>
 #include <SD.h>
 #include <SPI.h>
+#include <Seeed_GFX.h>
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
+#include <bus/Bus_SPI.h>
+#include <driver/gpio.h>
 #include <esp_system.h>
 #include <time.h>
 
@@ -22,7 +25,9 @@ constexpr uint32_t MAX_PCM = 4UL * 3600 * SAMPLE_RATE * 2;
 constexpr uint32_t RETRY_MS = 15000;
 constexpr char QUEUE[] = "/meetings";
 
-SPIClass sdBus(FSPI);
+Seeed_GFX display(Seeed_Product::reTerminal_Sticky);
+SPIClass standaloneSdBus(FSPI);
+SPIClass *sdBus = nullptr;
 I2SClass mic;
 File recording;
 String recordingId;
@@ -30,6 +35,8 @@ uint32_t pcmBytes = 0;
 uint32_t lastFlush = 0;
 uint32_t lastAttempt = 0;
 bool cardReady = false;
+bool displayReady = false;
+bool networkConfigured = false;
 String wifiSsid, wifiPassword, serverUrl, uploadToken, tlsRootCa, ntpHost;
 
 // ESP32-S3 is little-endian. This layout is the standard 44-byte PCM header.
@@ -61,16 +68,62 @@ String pathFor(const String &id, const char *extension) {
   return String(QUEUE) + "/" + id + extension;
 }
 
+void showStatus(const char *title, const char *detail, bool isRecording = false) {
+  if (!displayReady) return;
+  const int width = display.width();
+  const int height = display.height();
+  const uint32_t background = isRecording ? TFT_BLACK : TFT_WHITE;
+  const uint32_t foreground = isRecording ? TFT_WHITE : TFT_BLACK;
+  display.fillScreen(background);
+  display.fillRect(0, 0, width, 82, foreground);
+  display.setTextColor(background);
+  display.setTextSize(4);
+  display.drawString("Sticky Meetings", 36, 24);
+  display.drawRoundRect(36, 125, width - 72, height - 175, 20, foreground);
+  display.setTextColor(foreground);
+  display.setTextSize(6);
+  display.drawString(title, 68, 175);
+  display.setTextSize(3);
+  display.drawString(detail, 68, 278);
+  display.update();
+}
+
 void errorSignal(const char *message) {
   Serial1.println(message);
   tone(BUZZER, 230, 500);
+  showStatus("Check recorder", "See USB serial for details.");
+}
+
+void initializeDisplayAndStorage() {
+  displayReady = display.begin();
+  if (displayReady) {
+    // Seeed's panel configuration routes the microSD MISO line on this SPI bus.
+    auto &sharedBus = static_cast<Bus_SPI&>(display.panel().driver().bus());
+    sdBus = sharedBus.spiInstance();
+  } else {
+    Serial1.printf("Display initialization failed: %s\n", display.lastResult().message);
+  }
+  if (!sdBus) {
+    displayReady = false;
+    pinMode(15, OUTPUT);
+    digitalWrite(15, HIGH);
+    standaloneSdBus.begin(13, 12, 14, 8);
+    sdBus = &standaloneSdBus;
+  }
+  gpio_set_pull_mode(GPIO_NUM_12, GPIO_PULLUP_ONLY);
+  gpio_set_pull_mode(GPIO_NUM_13, GPIO_PULLUP_ONLY);
+  gpio_set_pull_mode(GPIO_NUM_14, GPIO_PULLUP_ONLY);
+  gpio_set_pull_mode(GPIO_NUM_8, GPIO_PULLUP_ONLY);
 }
 
 bool mountCard() {
   if (digitalRead(11) == HIGH) return false;
   digitalWrite(10, HIGH);
   delay(100);
-  if (!SD.begin(8, sdBus)) return false;
+  if (!SD.begin(8, *sdBus, 4000000)) {
+    SD.end();
+    if (!SD.begin(8, *sdBus, 1000000)) return false;
+  }
   if (SD.exists(QUEUE) || SD.mkdir(QUEUE)) return true;
   SD.end();
   return false;
@@ -122,6 +175,7 @@ void configureNetwork() {
   WiFi.mode(WIFI_STA);
   WiFi.setAutoReconnect(true);
   WiFi.begin(wifiSsid.c_str(), wifiPassword.c_str());
+  networkConfigured = true;
 }
 
 void startRecording() {
@@ -142,6 +196,8 @@ void startRecording() {
     return;
   }
 
+  // E-paper refresh blocks. Complete it before enabling the microphone.
+  showStatus("Recording", "Press AI / OK to stop.", true);
   tone(BUZZER, 1550, 130);
   delay(160);
   digitalWrite(MIC_ENABLE, HIGH);
@@ -170,6 +226,8 @@ void stopRecording() {
   if (finalized && SD.rename(pending, pathFor(recordingId, ".wav"))) {
     Serial1.println("Recording saved to microSD.");
     tone(BUZZER, 850, 210);
+    showStatus("Saved to card", networkConfigured ? "Uploads when server is reachable."
+                                                  : "Add Wi-Fi settings to upload.");
     lastAttempt = millis() - RETRY_MS;
   } else {
     if (!pcmBytes) SD.remove(pending);
@@ -241,7 +299,10 @@ void uploadNext() {
   Serial1.printf("Upload %s returned %d\n", id.c_str(), status);
   if (status == 200 || status == 201) {
     if (!SD.remove(path)) errorSignal("Upload accepted, but local file could not be removed.");
-    else tone(BUZZER, 2000, 100);
+    else {
+      tone(BUZZER, 2000, 100);
+      showStatus("Uploaded", "Press AI / OK to record again.");
+    }
   }
 }
 
@@ -257,12 +318,12 @@ void setup() {
   pinMode(BUTTON, INPUT_PULLUP);
   pinMode(11, INPUT_PULLUP);
   pinMode(10, OUTPUT);
-  pinMode(15, OUTPUT);
-  digitalWrite(15, HIGH);  // Deselect the display on the shared SPI bus.
   Serial1.begin(115200, SERIAL_8N1, 44, 43);
-  sdBus.begin(13, 12, 14, 8);
+  initializeDisplayAndStorage();
   cardReady = mountCard();
   configureNetwork();
+  if (cardReady) showStatus("Ready", "Press AI / OK to record.");
+  else showStatus("Insert microSD", "Use a FAT32 card.");
   lastAttempt = millis() - RETRY_MS;
   Serial1.println("Sticky Meetings. Press AI / OK to start or stop recording.");
 }
