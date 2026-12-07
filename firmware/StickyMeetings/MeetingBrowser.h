@@ -2,6 +2,7 @@
 
 #include <Arduino.h>
 #include <Seeed_GFX.h>
+#include "StickyTouch.h"
 
 class MeetingBrowser {
  public:
@@ -13,6 +14,21 @@ class MeetingBrowser {
       : display(display), request(request), cardItem(cardItem), removeItem(removeItem) {}
 
   bool active() const { return view != Home; }
+
+  void tap(int x, int y) {
+    const int slot = controls.hit(x, y);
+    if (slot == 0) back();
+    else if (slot == 1) move(-1);
+    else if (slot == 2) move(1);
+    else if (slot == 3) select();
+    else if (actionRows && x >= 24 && x < display.width() - 24 && y >= 212 && y < 364) {
+      const int row = (y - 212) / 38;
+      if (!local || row == 0) {
+        action = row;
+        chooseAction();
+      }
+    }
+  }
 
   void open(bool onCard) {
     view = onCard ? Card : Library;
@@ -132,12 +148,13 @@ class MeetingBrowser {
   Request request;
   CardItem cardItem;
   RemoveItem removeItem;
+  StickyTouchBar controls;
   View view = Home;
   String id, status, date, taskMeeting;
   int index = 0, count = 0, action = 0;
   int page = 0, pages = 0, task = 0, taskCount = 0;
   int meetingTask = 0;
-  bool local = false, done = false, allTasks = false;
+  bool local = false, done = false, allTasks = false, actionRows = false;
 
   static String field(const String &line, unsigned int &offset, char delimiter = '\t') {
     if (offset >= line.length()) return "";
@@ -155,8 +172,10 @@ class MeetingBrowser {
     return String("/api/library/") + id + suffix;
   }
 
-  void render(const String &title, const String &body, const String &footer) {
-    const int width = display.width(), height = display.height();
+  void render(const String &title, const String &body, const char *selectLabel = nullptr,
+              bool hasPrevious = false, bool hasNext = false, bool showActionRows = false) {
+    const int width = display.width();
+    actionRows = showActionRows;
     display.fillScreen(TFT_WHITE);
     display.fillRect(0, 0, width, 76, TFT_BLACK);
     display.setTextColor(TFT_WHITE);
@@ -167,10 +186,13 @@ class MeetingBrowser {
     unsigned int offset = 0;
     for (int row = 0; row < 8 && offset < body.length(); ++row) {
       const String line = field(body, offset, '\n');
+      if (actionRows && row >= 3) {
+        display.drawRoundRect(24, 98 + 38 * row, width - 48, 34, 6, TFT_BLACK);
+      }
       display.drawString(line.substring(0, 54).c_str(), 32, 104 + 38 * row);
     }
-    display.drawFastHLine(32, height - 61, width - 64, TFT_BLACK);
-    display.drawString(footer.substring(0, 60).c_str(), 32, height - 42);
+    controls.draw(display, view == Confirm ? "Cancel" : "Back",
+                  hasPrevious ? "Previous" : nullptr, hasNext ? "Next" : nullptr, selectLabel);
     display.update();
   }
 
@@ -180,7 +202,7 @@ class MeetingBrowser {
     if (result == 401) message = "Check UPLOAD_TOKEN in the card config.";
     if (result == 404) message = "Update Unraid or refresh the recording list.";
     if (result == 409) message = "Still processing. Check again later.";
-    render("Could not complete request", message, "Hold AI / OK: back");
+    render("Could not complete request", message, view == Library || view == Tasks ? "Retry" : nullptr);
   }
 
   void loadRecording() {
@@ -190,7 +212,7 @@ class MeetingBrowser {
       id = cardItem(index, count);
       if (id.isEmpty()) {
         render("On microSD", "No pending or incomplete recordings.",
-               "OK: refresh    Hold OK: home");
+               "Refresh");
         return;
       }
       status = id.endsWith(".wav") ? "Waiting to upload" : "Incomplete recording";
@@ -206,7 +228,7 @@ class MeetingBrowser {
       index = field(reply, offset).toInt();
       count = field(reply, offset).toInt();
       if (!count) {
-        render("Unraid recordings", "No recordings yet.", "OK: refresh    Hold OK: home");
+        render("Unraid recordings", "No recordings yet.", "Refresh");
         return;
       }
       id = field(reply, offset);
@@ -215,7 +237,7 @@ class MeetingBrowser {
       date = field(reply, offset);
     }
     const String title = (view == Card ? "On microSD  " : "Unraid recordings  ") + position(index, count);
-    render(title, date + "\n\n" + status, "Up/Down: browse    OK: actions    Hold OK: home");
+    render(title, date + "\n\n" + status, "Actions", index > 0, index + 1 < count);
   }
 
   void showActions() {
@@ -225,14 +247,14 @@ class MeetingBrowser {
       const bool selected = row == (local ? 3 : action);
       body += String(selected ? "> " : "  ") + choices[row] + "\n";
     }
-    render("Recording actions", body, "Up/Down: choose    OK: select    Hold OK: back");
+    render("Recording actions", body, "Select", false, false, true);
   }
 
   void chooseAction() {
     if (local || action == 3) {
       view = Confirm;
       render("Delete this recording?", date + "\n\nDeletion is permanent.",
-             "OK: delete    Hold OK: cancel");
+             "Delete");
     } else if (action == 2) {
       view = Library;
       loadRecording();
@@ -274,14 +296,14 @@ class MeetingBrowser {
       pages = field(header, headerOffset).toInt();
       taskCount = field(header, headerOffset).toInt();
       render("Summary  " + position(page, pages), reply.substring(bodyOffset),
-             "Up/Down: page    Hold OK: back");
+             nullptr, page > 0, page + 1 < pages);
       return;
     }
     task = field(header, headerOffset).toInt();
     taskCount = field(header, headerOffset).toInt();
     if (!taskCount) {
       render("Tasks", allTasks ? "No action items yet." : "No action items in this meeting.",
-             "OK: refresh    Hold OK: back");
+             "Refresh");
       return;
     }
     done = field(header, headerOffset) == "1";
@@ -291,7 +313,7 @@ class MeetingBrowser {
     meetingTask = field(header, headerOffset).toInt();
     String title = String(done ? "Complete" : "Open") + " task  " + position(task, taskCount);
     if (pages > 1) title += "   Page " + position(page, pages);
-    render(title, reply.substring(bodyOffset),
-           String("Up/Down: browse    OK: ") + (done ? "reopen" : "complete") + "    Hold OK: back");
+    render(title, reply.substring(bodyOffset), done ? "Reopen" : "Complete",
+           task > 0 || page > 0, task + 1 < taskCount || page + 1 < pages);
   }
 };

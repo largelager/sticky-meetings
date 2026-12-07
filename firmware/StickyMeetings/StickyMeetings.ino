@@ -47,6 +47,8 @@ int libraryRequest(const char *method, const String &path, String &response);
 String cardRecording(int &index, int &count);
 bool removeCardRecording(const String &name);
 MeetingBrowser browser(display, libraryRequest, cardRecording, removeCardRecording);
+StickyTouch touch;
+StickyTouchBar homeControls;
 
 struct Button {
   const int pin;
@@ -119,11 +121,8 @@ void showStatus(const char *title, const char *detail, bool isRecording = false)
   display.drawString(title, 68, 175);
   display.setTextSize(3);
   display.drawString(detail, 68, 278);
-  if (!isRecording) {
-    display.setTextSize(2);
-    display.drawString("Up: Unraid recordings    Down: On microSD", 68, 348);
-    display.drawString("Hold Down: All tasks", 68, 375);
-  }
+  if (isRecording) homeControls.draw(display, "Stop", nullptr, nullptr, nullptr, true);
+  else homeControls.draw(display, "Record", "Meetings", "On card", "All tasks");
   display.update();
 }
 
@@ -412,6 +411,9 @@ void setup() {
   pinMode(10, OUTPUT);
   Serial1.begin(115200, SERIAL_8N1, 44, 43);
   initializeDisplayAndStorage();
+  if (displayReady && !touch.begin()) {
+    Serial1.println("Touchscreen unavailable. Use the physical buttons.");
+  }
   cardReady = mountCard();
   configureNetwork();
   if (cardReady) showStatus("Ready", "Press AI / OK to record.");
@@ -424,9 +426,13 @@ void loop() {
   const int ok = okButton.poll();
   const int up = upButton.poll();
   const int down = downButton.poll();
+  int tapX, tapY;
+  if (ok || up || down) touch.cancelGesture();
+  const bool tapped = touch.ready() && touch.poll(display.width(), display.height(), tapX, tapY);
   if (browser.active()) {
-    if (ok == 2) {
-      browser.back();
+    if (ok == 2 || tapped) {
+      if (ok == 2) browser.back();
+      else browser.tap(tapX, tapY);
       if (!browser.active()) showStatus("Ready", "Press AI / OK to record.");
     } else if (ok == 1) {
       browser.select();
@@ -438,12 +444,13 @@ void loop() {
     delay(5);
     return;
   }
-  if (ok == 1) {
+  const int touchButton = tapped ? homeControls.hit(tapX, tapY) : -1;
+  if (ok == 1 || touchButton == 0) {
     if (recording) stopRecording();
     else startRecording();
-  } else if (displayReady && !recording && (up || down)) {
-    if (!up && down == 2) browser.openTasks();
-    else browser.open(!up);
+  } else if (displayReady && !recording && (up || down || touchButton > 0)) {
+    if ((!up && down == 2) || touchButton == 3) browser.openTasks();
+    else browser.open(touchButton == 2 || (!up && down == 1));
     return;
   }
 

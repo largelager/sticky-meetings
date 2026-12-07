@@ -7,4 +7,4 @@
 
 The firmware can record to the card before networking is configured. It reads network settings at boot.
 
-If you are updating an existing Sticky Meetings installation, update the Unraid services as well and reuse the current microSD card and configuration. Press **Up** to see Unraid recordings, **Down** to see recordings on the card, or hold **Down** for all tasks. **AI / OK** selects an action, and holding it goes back. See the [recordings and tasks guide](../README.md#review-recordings-and-tasks-on-the-sticky).
+When updating firmware, reuse the microSD card and its existing `sticky-meetings.conf`. The upload token is read from the card at boot. Tap **Record**, **Meetings**, **On card**, or **All tasks** from the home screen. The physical buttons still work. See the [recordings and tasks guide](../README.md#review-recordings-and-tasks-on-the-sticky) for controls and the Unraid version requirement.
