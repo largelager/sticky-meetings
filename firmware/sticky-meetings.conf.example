@@ -1,0 +1,6 @@
+# Save as sticky-meetings.conf in the root of the Sticky's microSD card.
+WIFI_SSID=Your2.4GHzNetwork
+WIFI_PASSWORD=YourWiFiPassword
+SERVER_URL=http://192.168.1.10:8765
+UPLOAD_TOKEN=
+NTP_HOST=pool.ntp.org

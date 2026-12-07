@@ -1,0 +1,33 @@
+services:
+  meetings:
+    build: ./server
+    restart: unless-stopped
+    environment:
+      UPLOAD_TOKEN: ${UPLOAD_TOKEN:?Set UPLOAD_TOKEN in .env}
+      DASHBOARD_PASSWORD: ${DASHBOARD_PASSWORD:?Set DASHBOARD_PASSWORD in .env}
+      WHISPER_MODEL: ${WHISPER_MODEL:-small}
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen2.5:3b}
+      HF_HOME: /data/models
+    ports:
+      - "${BIND_IP:-127.0.0.1}:${MEETINGS_PORT:-8765}:8765"
+    volumes:
+      - "${MEETINGS_DATA:-./data}:/data"
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+  ollama:
+    image: ollama/ollama
+    restart: unless-stopped
+    volumes:
+      - "${OLLAMA_DATA:-./ollama-data}:/root/.ollama"
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
